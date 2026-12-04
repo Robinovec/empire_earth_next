@@ -16,10 +16,33 @@ struct V { @builtin(position) p: vec4f, @location(0) uv: vec2f };
     o.uv = mix(b.src.xy, b.src.zw, k);
     return o;
 }
+fn is_key(c: vec4f) -> bool { return c.a < 0.5 || all(abs(c.rgb - b.key.rgb) < vec3f(0.002)); }
+// a bilinear sample that weighs only the texels which are not the key; mostly key: the key
+fn keyed_linear(uv: vec2f) -> vec4f {
+    let size = vec2i(textureDimensions(t, 0));
+    let p = uv * vec2f(size) - 0.5;
+    let i = vec2i(floor(p));
+    let f = p - floor(p);
+    var sum = vec4f(0.0);
+    var w = 0.0;
+    for (var k = 0; k < 4; k++) {
+        let o = vec2i(k & 1, k >> 1);
+        let x = textureLoad(t, clamp(i + o, vec2i(0), size - 1), 0);
+        let wk = select(1.0 - f.x, f.x, o.x == 1) * select(1.0 - f.y, f.y, o.y == 1);
+        if (!is_key(x)) { sum += x * wk; w += wk; }
+    }
+    if (w < 0.5) { return vec4f(b.key.rgb, 0.0); }
+    return sum / w;
+}
 @fragment fn fragment_main(v: V) -> @location(0) vec4f {
-    let c = textureSampleLevel(t, s, v.uv, 0.0);
+    var c = textureSampleLevel(t, s, v.uv, 0.0);
     if (b.mode.x == 2u) { return b.color; }
-    if (b.mode.x == 1u && all(abs(c.rgb - b.key.rgb) < vec3f(0.002))) { discard; }
+    if (b.mode.x == 1u) {
+        // keyed and filtered (mode.z): the key's texels must not blend into the edge (the blue outline)
+        if (b.mode.z == 1u) { c = keyed_linear(v.uv); }
+        // keyed: the key's texels (alpha 0 from the upload, their colour bled from the edge) and any texel still the key
+        if (is_key(c)) { discard; }
+    }
     if (b.mode.y == 1u) {   // presentation: opaque, with the brightness gamma (misc.y; 0 or 1: none)
         if (b.misc.y > 0.0 && b.misc.y != 1.0) { return vec4f(pow(c.rgb, vec3f(1.0 / b.misc.y)), 1.0); }
         return vec4f(c.rgb, 1.0);

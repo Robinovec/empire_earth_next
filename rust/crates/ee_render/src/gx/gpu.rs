@@ -1028,6 +1028,41 @@ mod tests {
         assert_eq!(pixels[1] & 0x00ff_ffff, 0x0000_ff00);
     }
 
+    /// A keyed surface (not a texture: the pointer) onto a scaled target (full screen): the filtering must not blend the
+    /// key's colour into the edge (the blue outline around the pointer).
+    #[test]
+    fn device_keyed_blit_onto_a_scaled_target_leaves_no_key_at_the_edge() {
+        let _device = device_lock();
+        let Some(mut gx) = try_start() else { return };
+        gx.plat.pixels = Some((16, 16));
+        let dd = DirectDraw { mode_width: 8, mode_height: 8, ..DirectDraw::new(&DisplayInfo::default()) };
+        let source_desc = GxSurfaceDesc {
+            dwFlags: (GXSD_WIDTH | GXSD_HEIGHT | GXSD_CKSRCBLT) as _,
+            dwWidth: 8,
+            dwHeight: 8,
+            ddckCKSrcBlt: GxColorKey { dwColorSpaceLowValue: 0x000000ff, dwColorSpaceHighValue: 0 },
+            ..Default::default()
+        };
+        let source = directdraw::create_surface(&mut gx, &dd, &source_desc).unwrap();
+        gx.for_cpu_write(source);
+        for y in 0..8 {
+            for x in 0..8 {
+                let inside = (2..6).contains(&x) && (2..6).contains(&y);
+                gx.m(source).write_pixel(x, y, if inside { 0x00ffff00 } else { 0x000000ff });
+            }
+        }
+        let dst = target(&mut gx, &dd, 8, 8);
+        assert_eq!(gx.s(dst).scale, 2.0);
+        let rect = Rect::new(0, 0, 8, 8);
+        gx.blit(dst, &rect, None, None, BlitMode::Fill, Some([0.0, 1.0, 0.0, 1.0]), 0.0, false);
+        gx.blit(dst, &rect, Some(source), Some(&rect), BlitMode::Keyed, None, 0.0, false);
+        gx.submit();
+        let pixels = lock_read(&mut gx, dst);
+        assert!(pixels.iter().all(|p| *p & 0xff < 8), "blue at the edge: {pixels:x?}");
+        assert_eq!(pixels[0] & 0x00ff_ffff, 0x0000_ff00, "the key: the destination kept");
+        assert_eq!(pixels[3 * 8 + 3] & 0x00ff_ffff, 0x00ff_ff00);
+    }
+
     #[test]
     fn device_scaled_target_round_trips_through_the_cpu() {
         let _device = device_lock();

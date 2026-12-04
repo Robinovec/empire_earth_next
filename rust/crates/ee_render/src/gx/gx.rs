@@ -742,6 +742,7 @@ impl<B: Backend, P: Platform> Gx<B, P> {
         color: Option<[f32; 4]>,
         depth: f32,
         opaque: bool,
+        linear: bool,
     ) -> u32 {
         let mut u = BlitUniform { destination: uniform::to_ndc(destination, width, height), ..Default::default() };
         match (source, source_rect) {
@@ -773,6 +774,7 @@ impl<B: Backend, P: Platform> Gx<B, P> {
         };
         u.misc[0] = depth;
         u.mode[1] = u32::from(opaque);
+        u.mode[2] = u32::from(linear && mode == BlitMode::Keyed);
         u.misc[1] = if opaque { self.settings.brightness() } else { 0.0 };
         self.ring(RingKind::Uniform, UNIFORM_RING_SIZE - UNIFORM_BINDING, uniform::as_bytes(&u), 256) as u32
     }
@@ -803,7 +805,9 @@ impl<B: Backend, P: Platform> Gx<B, P> {
         }
         let (width, height) = (self.s(target).width, self.s(target).height);
         // the uniform first: a full ring submits, which would close the pass
-        let offset = self.blit_uniform(width, height, destination, source, source_rect, mode, color, depth, false);
+        let linear = linear || self.s(target).scale != 1.0;
+        let offset =
+            self.blit_uniform(width, height, destination, source, source_rect, mode, color, depth, false, linear);
         let pass_depth = if mode == BlitMode::Depth {
             self.s(target).depth
         } else if self.pass_open && self.pass_target == Some(target) {
@@ -813,7 +817,6 @@ impl<B: Backend, P: Platform> Gx<B, P> {
         };
         self.begin_pass(target, pass_depth);
         let (tex_width, tex_height) = (self.s(target).tex_width(), self.s(target).tex_height());
-        let linear = linear || self.s(target).scale != 1.0;
         let draw = self.blit_draw(BlitTarget::Surface, tex_width, tex_height, source, mode, linear, offset);
         self.backend.draw_blit(&draw);
         if let Some(source) = source {
@@ -1034,8 +1037,18 @@ impl<B: Backend, P: Platform> Gx<B, P> {
             (self.s(primary).swap_width, self.s(primary).swap_height, self.s(primary).swap_format.unwrap());
         let all = Rect::whole(swap_width, swap_height);
         let linear = swap_width != self.s(source).tex_width() || swap_height != self.s(source).tex_height();
-        let offset =
-            self.blit_uniform(swap_width, swap_height, &all, Some(source), None, BlitMode::Copy, None, 0.0, true);
+        let offset = self.blit_uniform(
+            swap_width,
+            swap_height,
+            &all,
+            Some(source),
+            None,
+            BlitMode::Copy,
+            None,
+            0.0,
+            true,
+            false,
+        );
         self.end_pass();
         self.backend.swap_begin_pass(primary);
         self.pass_open = true;
